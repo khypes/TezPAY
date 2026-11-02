@@ -111,23 +111,27 @@ def pe_id(key: str) -> Optional[str]:
 def btn_args(key: str, text: str) -> dict:
     """
     InlineKeyboardButton uchun argumentlar to'plami.
-    Telegram tugmalarda faqat Unicode emojilarni qo'llab-quvvatlaydi,
-    shuning uchun har doim tegishli emoji bilan matn qaytariladi.
+    Agar keshda custom emoji ID bo'lsa icon_custom_emoji_id uzatiladi.
+    Bot egasi Telegram Premium ga ega bo'lsa, Telegram bu custom emojini ko'rsatadi.
+    Aks holda fallback unicode emoji matn bilan birga uzatiladi.
     """
+    eid = pe_id(key)
+    if eid:
+        return {"text": text, "icon_custom_emoji_id": eid}
     fallback = _FALLBACK.get(key if key.startswith("emoji_") else f"emoji_{key}", "")
-    full_text = f"{fallback} {text}".strip() if fallback else text
-    return {"text": full_text}
+    return {"text": f"{fallback} {text}".strip() if fallback else text}
 
 
 def reply_btn(key: str, text: str, **kwargs) -> KeyboardButton:
     """
     Reply KeyboardButton yaratish.
-    Telegram tugmalarda faqat Unicode emojilarni qo'llab-quvvatlaydi,
-    shuning uchun har doim tegishli emoji bilan tugma yaratiladi.
+    Agar keshda custom emoji ID bo'lsa icon_custom_emoji_id uzatiladi.
     """
+    eid = pe_id(key)
+    if eid:
+        return KeyboardButton(text=text, icon_custom_emoji_id=eid, **kwargs)
     fallback = _FALLBACK.get(key if key.startswith("emoji_") else f"emoji_{key}", "")
-    full_text = f"{fallback} {text}".strip() if fallback else text
-    return KeyboardButton(text=full_text, **kwargs)
+    return KeyboardButton(text=f"{fallback} {text}".strip() if fallback else text, **kwargs)
 
 
 def set_emoji(key: str, emoji_id: str) -> None:
