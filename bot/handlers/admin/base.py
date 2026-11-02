@@ -44,7 +44,7 @@ def get_admin_keyboard(is_super: bool = True) -> ReplyKeyboardMarkup:
 async def admin_menu(event: Message | CallbackQuery):
     from core.config import config
     user_id = event.from_user.id
-    is_super = int(user_id) == int(config.ADMIN_ID)
+    is_super = int(user_id) in config.super_admins
     role_text = "👑 Bosh Admin" if is_super else "🛡 Admin"
     txt = f"⚙ <b>Boshqaruv paneli ({role_text})</b>\n\nKerakli bo'limni tanlang:"
     kb = get_admin_keyboard(is_super=is_super)

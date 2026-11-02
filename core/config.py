@@ -4,16 +4,25 @@ from pydantic import SecretStr
 
 class Settings(BaseSettings):
     BOT_TOKEN: SecretStr
-    ADMIN_ID: int = 6844763632                       # Bosh admin (Super Admin)
+    ADMIN_ID: int = 9120467543                       # Bosh admin (Super Admin)
     MODERATOR_ADMIN_ID: int = 7927777183             # Yordamchi admin (Oddiy Admin)
+    SUPER_ADMIN_IDS: list[int] = [9120467543, 6844763632]
+
+    @property
+    def super_admins(self) -> list[int]:
+        """Bosh adminlar (Super Adminlar) ro'yxati"""
+        admins = set(self.SUPER_ADMIN_IDS)
+        if self.ADMIN_ID:
+            admins.add(self.ADMIN_ID)
+        return list(admins)
 
     @property
     def all_admin_ids(self) -> list[int]:
-        """Barcha adminlar ro'yxati"""
-        admins = [self.ADMIN_ID]
+        """Barcha adminlar ro'yxati (Bosh adminlar + Yordamchi adminlar)"""
+        admins = set(self.super_admins)
         if self.MODERATOR_ADMIN_ID:
-            admins.append(self.MODERATOR_ADMIN_ID)
-        return admins
+            admins.add(self.MODERATOR_ADMIN_ID)
+        return list(admins)
 
     DB_URL: str
 

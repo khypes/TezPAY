@@ -13,4 +13,4 @@ class IsAdmin(BaseFilter):
 class IsSuperAdmin(BaseFilter):
     """Faqat Bosh admin (Super Admin) uchun filtr"""
     async def __call__(self, event: Union[Message, CallbackQuery]) -> bool:
-        return event.from_user.id == config.ADMIN_ID
+        return event.from_user.id in config.super_admins

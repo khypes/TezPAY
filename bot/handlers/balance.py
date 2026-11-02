@@ -180,15 +180,19 @@ async def process_balance_receipt(message: Message, state: FSMContext, session: 
                              callback_data=f"bal_reject_{req.id}")
         admin_builder.adjust(2)
 
-        if file_id and message.photo:
-            await bot.send_photo(
-                config.ADMIN_ID,
-                photo=file_id,
-                caption=admin_text,
-                reply_markup=admin_builder.as_markup()
-            )
-        else:
-            await bot.send_message(config.ADMIN_ID, admin_text, reply_markup=admin_builder.as_markup())
+        for admin_id in config.super_admins:
+            try:
+                if file_id and message.photo:
+                    await bot.send_photo(
+                        admin_id,
+                        photo=file_id,
+                        caption=admin_text,
+                        reply_markup=admin_builder.as_markup()
+                    )
+                else:
+                    await bot.send_message(admin_id, admin_text, reply_markup=admin_builder.as_markup())
+            except Exception:
+                logger.warning(f"Failed to send balance request notification to admin {admin_id}")
     except Exception:
         logger.exception("Failed to send balance request notification to admin")
 

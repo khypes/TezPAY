@@ -395,10 +395,11 @@ async def confirm_purchase(callback: CallbackQuery, session: AsyncSession, db_us
             await session.commit()
             
             from core.config import config as _config
-            try:
-                await callback.bot.send_message(_config.ADMIN_ID, f"⚠️ <b>YETKAZISH XATOSI</b>\nBuyurtma: <code>{order_num}</code>\nXaridorga ma'lumot yetib bormadi (bloklagan bo'lishi mumkin).")
-            except Exception:
-                pass
+            for admin_id in _config.super_admins:
+                try:
+                    await callback.bot.send_message(admin_id, f"⚠️ <b>YETKAZISH XATOSI</b>\nBuyurtma: <code>{order_num}</code>\nXaridorga ma'lumot yetib bormadi (bloklagan bo'lishi mumkin).")
+                except Exception:
+                    pass
                 
     try:
         await callback.answer("✅ Ma'lumot yetkazildi!")
@@ -418,23 +419,25 @@ async def confirm_purchase(callback: CallbackQuery, session: AsyncSession, db_us
         f"💰 Summa: {format_money(price)}\n\n"
         f"📦 Qoldiq: <b>{remaining_qty} dona</b>"
     )
-    try:
-        await bot.send_message(_config.ADMIN_ID, admin_text)
-    except Exception:
-        pass
+    for admin_id in _config.super_admins:
+        try:
+            await bot.send_message(admin_id, admin_text)
+        except Exception:
+            pass
 
     # ⚠️ Kam qolgan stock ogohlantirishi (agar <= 3 bo'lsa)
     if remaining_qty <= 3:
-        try:
-            warning_text = (
-                f"⚠️ <b>DIQQAT: STOKDA KAM QOLDI!</b>\n\n"
-                f"🎮 Mahsulot: <b>{prod_name}</b>\n"
-                f"📦 Qolgan zaxira: <b>{remaining_qty} dona</b>\n\n"
-                f"<i>Iltimos, zaxirani to'ldiring yoki mahsulot holatini tekshiring.</i>"
-            )
-            await bot.send_message(_config.ADMIN_ID, warning_text)
-        except Exception:
-            pass
+        warning_text = (
+            f"⚠️ <b>DIQQAT: STOKDA KAM QOLDI!</b>\n\n"
+            f"🎮 Mahsulot: <b>{prod_name}</b>\n"
+            f"📦 Qolgan zaxira: <b>{remaining_qty} dona</b>\n\n"
+            f"<i>Iltimos, zaxirani to'ldiring yoki mahsulot holatini tekshiring.</i>"
+        )
+        for admin_id in _config.super_admins:
+            try:
+                await bot.send_message(admin_id, warning_text)
+            except Exception:
+                pass
 
     # ───────────────────────────────────────────
     # KANALGA AVTOMATIK XARID POSTINI CHIQARISH
