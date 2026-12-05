@@ -1,13 +1,13 @@
+import html
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, text
 from typing import Callable
 from decimal import Decimal
 
 from core.utils import format_money
 from services.wallet import debit, TransactionType, InsufficientFunds
-from sqlalchemy import text
 from core.emoji import pe, btn_args
 
 from db.models.product import Category, Product
@@ -39,9 +39,9 @@ async def show_shop(target, session: AsyncSession, db_user: User, _: Callable[[s
         txt = "😔 <b>Do'kon</b>\n\nHozircha mahsulotlar mavjud emas.\nTez orada qo'shiladi!"
         if isinstance(target, CallbackQuery):
             try:
-                await target.message.edit_caption(caption=txt, reply_markup=None)
+                await target.message.edit_text(txt, reply_markup=None)
             except Exception:
-                await target.message.edit_text(txt)
+                await target.message.answer(txt)
         else:
             await target.answer(txt)
         return
@@ -113,7 +113,7 @@ async def show_category_products(callback: CallbackQuery, session: AsyncSession)
 
     keyboard = get_products_keyboard(products, cat_id)
     text = (
-        f"🎮 <b>{cat.name}</b>\n\n"
+        f"🎮 <b>{html.escape(cat.name)}</b>\n\n"
         f"<blockquote>"
         f"Mahsulotni tanlang — to'lov to'g'ridan-to'g'ri\n"
         f"balansingizdan yechiladi va ma'lumotlar bir lahzada beriladi."
@@ -146,11 +146,11 @@ async def show_product_detail(callback: CallbackQuery, session: AsyncSession):
     usd_val = float(prod.price_usd) if prod.price_usd else (float(prod.price_uzs) / 12700 if prod.price_uzs else 0)
     price_usd = f"${usd_val:.2f}"
     status_text = f"{prod.quantity} dona" if prod.quantity > 0 else "0 dona"
-    description = prod.description or "Avtomatik yetkazib berish."
+    description = html.escape(prod.description or "Avtomatik yetkazib berish.")
 
     # Screenshot 3 uslubidagi blockquote format
     text = (
-        f"📦 <b>{prod.name}</b>\n\n"
+        f"📦 <b>{html.escape(prod.name)}</b>\n\n"
         f"<blockquote>"
         f"💰 Narxi: {float(prod.price_uzs):,.0f} so'm ({price_usd})\n"
         f"📦 Mavjud: {status_text}\n\n"
@@ -178,7 +178,10 @@ async def back_to_product_list(callback: CallbackQuery, session: AsyncSession):
     if parts[3] == "confirm":
         prod_id = int(parts[4])
         prod = await session.get(Product, prod_id)
-        cat_id = prod.category_id if prod else 1
+        if not prod:
+            await back_to_categories(callback, session)
+            return
+        cat_id = prod.category_id
     else:
         cat_id = int(parts[3])
 
@@ -191,7 +194,8 @@ async def back_to_product_list(callback: CallbackQuery, session: AsyncSession):
     cat = await session.get(Category, cat_id)
 
     keyboard = get_products_keyboard(products, cat_id)
-    text = f"🛍 <b>Do'kon</b>\n\n🎮 <b>{cat.name if cat else 'Kategoriya'}</b>\n\nQuyidagi mahsulotlardan birini tanlang:"
+    cat_name = html.escape(cat.name) if cat else "Kategoriya"
+    text = f"🛍 <b>Do'kon</b>\n\n🎮 <b>{cat_name}</b>\n\nQuyidagi mahsulotlardan birini tanlang:"
 
     try:
         await callback.message.edit_text(text=text, reply_markup=keyboard)
@@ -209,6 +213,10 @@ async def back_to_product_list(callback: CallbackQuery, session: AsyncSession):
 
 @router.callback_query(F.data.startswith("shop_buy_"))
 async def start_purchase(callback: CallbackQuery, session: AsyncSession, db_user: User):
+    if not db_user:
+        await callback.answer("❌ Avval ro'yxatdan o'ting: /start", show_alert=True)
+        return
+
     prod_id = int(callback.data.split("_")[2])
     prod = await session.get(Product, prod_id)
 
@@ -222,7 +230,8 @@ async def start_purchase(callback: CallbackQuery, session: AsyncSession, db_user
 
     balance = db_user.balance or Decimal('0')
     price = prod.price_uzs
-    price_usd = f"${prod.price_usd:.2f}" if prod.price_usd else ""
+    usd_val = float(prod.price_usd) if prod.price_usd else (float(price) / 12700 if price else 0)
+    price_usd = f"${usd_val:.2f}"
 
     if balance < price:
         needed = price - balance
@@ -238,7 +247,7 @@ async def start_purchase(callback: CallbackQuery, session: AsyncSession, db_user
 
     text = (
         f"🛍 <b>Xarid tasdiqlash</b>\n\n"
-        f"🎮 <b>{prod.name}</b>\n"
+        f"🎮 <b>{html.escape(prod.name)}</b>\n"
         f"💰 Narxi: <b>{format_money(price)} ({price_usd})</b>\n"
         f"💳 Sizning balansingiz: <b>{format_money(balance)}</b>\n\n"
         f"Xaridni tasdiqlaysizmi?"
@@ -254,12 +263,27 @@ async def start_purchase(callback: CallbackQuery, session: AsyncSession, db_user
 
 @router.callback_query(F.data.startswith("shop_confirm_"))
 async def confirm_purchase(callback: CallbackQuery, session: AsyncSession, db_user: User):
+    if not db_user:
+        await callback.answer("❌ Avval ro'yxatdan o'ting: /start", show_alert=True)
+        return
+
     prod_id = int(callback.data.split("_")[2])
     
     # Order number generation
     order_num = await generate_order_number(session)
 
-    # 1. SKIP LOCKED bilan bo'sh stock_item ni qidiramiz va bloklaymiz
+    # 1. Mahsulot nomi, narxi va faolligini tekshirish
+    res_prod = await session.execute(
+        text("SELECT name, price_uzs, is_active FROM products WHERE id = :id"),
+        {"id": prod_id}
+    )
+    prod_row = res_prod.fetchone()
+    if not prod_row or not prod_row[2]:
+        await callback.answer("❌ Mahsulot topilmadi yoki faol emas!", show_alert=True)
+        return
+    prod_name, price, _ = prod_row
+
+    # 2. SKIP LOCKED bilan bo'sh stock_item ni qidiramiz va bloklaymiz
     res_stock = await session.execute(
         text("""
             SELECT id, data_encrypted 
@@ -277,13 +301,6 @@ async def confirm_purchase(callback: CallbackQuery, session: AsyncSession, db_us
     
     stock_id, data_encrypted = stock_row
     
-    # 2. Mahsulot nomi va narxini olish
-    res_prod = await session.execute(
-        text("SELECT name, price_uzs FROM products WHERE id = :id"),
-        {"id": prod_id}
-    )
-    prod_name, price = res_prod.fetchone()
-    
     # 3. Atomik ravishda pulni yechamiz
     try:
         await debit(session, db_user.id, price, TransactionType.PURCHASE, ref_type="order", ref_id=order_num)
@@ -291,7 +308,7 @@ async def confirm_purchase(callback: CallbackQuery, session: AsyncSession, db_us
         await session.rollback()
         await callback.answer("❌ Balansingiz yetarli emas!", show_alert=True)
         return
-    except Exception as e:
+    except Exception:
         await session.rollback()
         await callback.answer("❌ Tizimda xatolik yuz berdi!", show_alert=True)
         return
@@ -318,15 +335,19 @@ async def confirm_purchase(callback: CallbackQuery, session: AsyncSession, db_us
         {"oid": order.id, "uid": db_user.id, "sid": stock_id}
     )
     
-    # 6. Product qoldig'ini yangilash (denormalizatsiya)
+    # 6. Product qoldig'ini haqiqiy ombor sonidan sinxronlash
     res_qty = await session.execute(
-        text("UPDATE products SET quantity = quantity - 1 WHERE id = :pid RETURNING quantity"),
+        text("""
+            UPDATE products 
+            SET quantity = (SELECT COUNT(*) FROM stock_items WHERE product_id = :pid AND status = 'AVAILABLE')
+            WHERE id = :pid
+            RETURNING quantity
+        """),
         {"pid": prod_id}
     )
     remaining_qty = res_qty.scalar() or 0
 
     # 7. Cashback (Dynamic from settings)
-    from decimal import Decimal
     from db.models.setting import Setting, SettingKeys
     
     async def get_setting_float(key, default):
@@ -340,7 +361,7 @@ async def confirm_purchase(callback: CallbackQuery, session: AsyncSession, db_us
     cb_pct = await get_setting_float(SettingKeys.CASHBACK_PERCENT, 1.0)
     ref_pct = await get_setting_float(SettingKeys.REFERRAL_PERCENT, 2.0)
     
-    buyer_cb = Decimal(str(price)) * Decimal(str(cb_pct / 100))
+    buyer_cb = Decimal(str(price)) * Decimal(str(cb_pct)) / Decimal("100")
     if buyer_cb > 0:
         await session.execute(
             text("UPDATE users SET ref_balance = ref_balance + :cb WHERE id = :uid"),
@@ -348,7 +369,7 @@ async def confirm_purchase(callback: CallbackQuery, session: AsyncSession, db_us
         )
         
     if db_user.referred_by:
-        referrer_cb = Decimal(str(price)) * Decimal(str(ref_pct / 100))
+        referrer_cb = Decimal(str(price)) * Decimal(str(ref_pct)) / Decimal("100")
         if referrer_cb > 0:
             await session.execute(
                 text("UPDATE users SET ref_balance = ref_balance + :cb WHERE referral_code = :ref"),
@@ -364,17 +385,19 @@ async def confirm_purchase(callback: CallbackQuery, session: AsyncSession, db_us
         decrypted_data = decrypt_text(data_encrypted)
     except Exception:
         decrypted_data = "Ma'lumotni o'qishda xatolik. Admin bilan bog'laning."
-        # Optionally update order status to DELIVERY_FAILED here
         
+    safe_prod_name = html.escape(str(prod_name))
+    safe_decrypted = html.escape(str(decrypted_data))
+
     text_msg = (
         f"{pe('success')} <b>Xarid muvaffaqiyatli amalga oshirildi!</b>\n\n"
         f"<blockquote>"
         f"🧾 Buyurtma: <code>#{order_num}</code>\n"
-        f"🎮 Mahsulot: <b>{prod_name}</b>\n"
+        f"🎮 Mahsulot: <b>{safe_prod_name}</b>\n"
         f"💰 Narxi: <b>{format_money(price)}</b>\n"
         f"💳 Qolgan balans: <b>{format_money(db_user.balance)}</b>\n\n"
         f"🔑 <b>Hisob ma'lumotlari:</b>\n"
-        f"<code>{decrypted_data}</code>"
+        f"<code>{safe_decrypted}</code>"
         f"</blockquote>\n\n"
         f"<i>Xaridingiz uchun rahmat! Barcha xaridlaringiz profil bo'limida saqlanadi.</i>"
     )
@@ -410,11 +433,11 @@ async def confirm_purchase(callback: CallbackQuery, session: AsyncSession, db_us
     from aiogram import Bot
     from core.config import config as _config
     bot: Bot = callback.bot
-    buyer = f"@{db_user.username}" if db_user.username else f"ID: {db_user.telegram_id}"
+    buyer = f"@{html.escape(db_user.username)}" if db_user.username else f"ID: {db_user.telegram_id}"
     admin_text = (
         f"🛒 <b>YANGI XARID</b>\n\n"
         f"🧾 Buyurtma: <code>{order_num}</code>\n"
-        f"🎮 Mahsulot: <b>{prod_name}</b>\n"
+        f"🎮 Mahsulot: <b>{safe_prod_name}</b>\n"
         f"👤 Xaridor: {buyer}\n"
         f"💰 Summa: {format_money(price)}\n\n"
         f"📦 Qoldiq: <b>{remaining_qty} dona</b>"
@@ -429,7 +452,7 @@ async def confirm_purchase(callback: CallbackQuery, session: AsyncSession, db_us
     if remaining_qty <= 3:
         warning_text = (
             f"⚠️ <b>DIQQAT: STOKDA KAM QOLDI!</b>\n\n"
-            f"🎮 Mahsulot: <b>{prod_name}</b>\n"
+            f"🎮 Mahsulot: <b>{safe_prod_name}</b>\n"
             f"📦 Qolgan zaxira: <b>{remaining_qty} dona</b>\n\n"
             f"<i>Iltimos, zaxirani to'ldiring yoki mahsulot holatini tekshiring.</i>"
         )
@@ -460,9 +483,9 @@ async def confirm_purchase(callback: CallbackQuery, session: AsyncSession, db_us
         channel_text = (
             f"{pe('fire')} <b>YANGI XARID!</b>\n\n"
             f"<blockquote>"
-            f"{pe('shop')} Mahsulot: <b>{prod_name}</b>\n"
+            f"{pe('shop')} Mahsulot: <b>{safe_prod_name}</b>\n"
             f"{pe('money')} Narxi: <b>{format_money(price)}</b> ({price_usd_str})\n"
-            f"👤 Xaridor: <b>{masked}</b>\n"
+            f"👤 Xaridor: <b>{html.escape(masked)}</b>\n"
             f"🧾 Buyurtma: <code>#{order_num}</code>"
             f"</blockquote>\n\n"
             f"{pe('star')} <i>Siz ham xarid qiling — qulay va tezkor!</i>"
@@ -497,7 +520,7 @@ async def back_to_main(callback: CallbackQuery):
     from bot.handlers.registration import get_main_menu_keyboard
     from core.config import config
     is_admin = callback.from_user.id in config.all_admin_ids
-    first_name = callback.from_user.first_name or "Foydalanuvchi"
+    first_name = html.escape(callback.from_user.first_name or "Foydalanuvchi")
 
     text = (
         f"{pe('welcome')} <b>Assalomu alaykum, {first_name}!</b>\n\n"

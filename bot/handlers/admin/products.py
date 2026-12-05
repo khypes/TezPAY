@@ -1,3 +1,4 @@
+import html
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
@@ -8,7 +9,7 @@ from db.models.product import Product
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.fsm.state import State, StatesGroup
 from core.security import encrypt_text, decrypt_text
-from core.emoji import btn_args, pe
+from core.emoji import btn_args
 
 class ManageStock(StatesGroup):
     waiting_for_data = State()
@@ -35,7 +36,8 @@ def _build_products_keyboard(products: list[Product]) -> InlineKeyboardBuilder:
 
 
 @router.message(F.text.endswith("Mahsulotlar"))
-async def admin_products_list(message: Message, session: AsyncSession):
+async def admin_products_list(message: Message, state: FSMContext, session: AsyncSession):
+    await state.clear()
     res = await session.execute(select(Product))
     products = res.scalars().all()
     
@@ -45,7 +47,8 @@ async def admin_products_list(message: Message, session: AsyncSession):
 
 
 @router.callback_query(F.data == "adm_prod_back")
-async def admin_prod_back(callback: CallbackQuery, session: AsyncSession):
+async def admin_prod_back(callback: CallbackQuery, state: FSMContext, session: AsyncSession):
+    await state.clear()
     res = await session.execute(select(Product))
     products = res.scalars().all()
     builder = _build_products_keyboard(products)
@@ -88,7 +91,10 @@ async def add_prod_cat(callback: CallbackQuery, state: FSMContext):
 
 @router.message(ProductStates.waiting_for_name)
 async def add_prod_name(message: Message, state: FSMContext):
-    if message.text == "/cancel":
+    if not message.text:
+        await message.answer("Iltimos, mahsulot nomini matn shaklida kiriting (yoki /cancel):")
+        return
+    if message.text.strip() == "/cancel":
         await state.clear()
         await message.answer("Bekor qilindi.")
         return
@@ -99,13 +105,19 @@ async def add_prod_name(message: Message, state: FSMContext):
 
 @router.message(ProductStates.waiting_for_price)
 async def add_prod_price(message: Message, state: FSMContext):
-    if message.text == "/cancel":
+    if not message.text:
+        await message.answer("Iltimos, narxni raqamda kiriting (yoki /cancel):")
+        return
+    if message.text.strip() == "/cancel":
         await state.clear()
         await message.answer("Bekor qilindi.")
         return
     try:
         raw = message.text.replace(" ", "").replace(",", "")
         price = float(raw)
+        if price <= 0:
+            await message.answer("Narx 0 dan katta bo'lishi kerak.")
+            return
         await state.update_data(price=price)
         await state.set_state(ProductStates.waiting_for_desc)
         await message.answer("Tavsifni kiriting:")
@@ -115,7 +127,10 @@ async def add_prod_price(message: Message, state: FSMContext):
 
 @router.message(ProductStates.waiting_for_desc)
 async def add_prod_desc(message: Message, state: FSMContext, session: AsyncSession):
-    if message.text == "/cancel":
+    if not message.text:
+        await message.answer("Iltimos, tavsifni matn shaklida kiriting (yoki /cancel):")
+        return
+    if message.text.strip() == "/cancel":
         await state.clear()
         await message.answer("Bekor qilindi.")
         return
@@ -125,6 +140,7 @@ async def add_prod_desc(message: Message, state: FSMContext, session: AsyncSessi
         category_id=data['cat_id'],
         name=data['name'],
         price_uzs=data['price'],
+        price_usd=round(data['price'] / 12700, 2),
         description=message.text.strip(),
         is_active=True
     )
@@ -134,7 +150,7 @@ async def add_prod_desc(message: Message, state: FSMContext, session: AsyncSessi
     
     await state.update_data(prod_id=new_prod.id)
     await state.set_state(ProductStates.waiting_for_image)
-    await message.answer(f"✅ Yaratildi: {new_prod.name}\nEndi rasm (photo) yuboring. O'tkazib yuborish: /skip")
+    await message.answer(f"✅ Yaratildi: {html.escape(new_prod.name)}\nEndi rasm (photo) yuboring. O'tkazib yuborish: /skip")
 
 
 @router.message(ProductStates.waiting_for_image, F.photo | F.text)
@@ -143,7 +159,7 @@ async def add_prod_image(message: Message, state: FSMContext, session: AsyncSess
     prod_id = data.get("prod_id")
     prod = await session.get(Product, prod_id)
     
-    if message.text == "/skip":
+    if message.text and message.text.strip() in ("/skip", "/cancel"):
         await state.clear()
         await message.answer("Rasm o'tkazib yuborildi. Mahsulot saqlandi!")
         return
@@ -160,7 +176,8 @@ async def add_prod_image(message: Message, state: FSMContext, session: AsyncSess
 
 
 @router.callback_query(F.data.startswith("adm_prod_view_"))
-async def admin_product_detail(callback: CallbackQuery, session: AsyncSession):
+async def admin_product_detail(callback: CallbackQuery, state: FSMContext, session: AsyncSession):
+    await state.clear()
     pid = int(callback.data.split("_")[3])
     p = await session.get(Product, pid)
     if not p:
@@ -186,12 +203,12 @@ async def admin_product_detail(callback: CallbackQuery, session: AsyncSession):
     
     price_str = f"{float(p.price_uzs):,.0f} so'm"
     txt = (
-        f"🎮 <b>{p.name}</b>\n\n"
+        f"🎮 <b>{html.escape(p.name)}</b>\n\n"
         f"<blockquote>"
         f"💰 <b>Narxi:</b> {price_str}\n"
         f"🟢 <b>Sotuvdagi ombor:</b> {avail_count} ta\n"
         f"🔴 <b>Sotilgan tovarlar:</b> {sold_count} ta\n"
-        f"📄 <b>Tavsif:</b> {p.description or 'Mavjud emas'}"
+        f"📄 <b>Tavsif:</b> {html.escape(p.description or 'Mavjud emas')}"
         f"</blockquote>\n\n"
         f"<i>Ombor boshqaruvi uchun kerakli amalni tanlang:</i>"
     )
@@ -221,7 +238,11 @@ async def view_available_stock(callback: CallbackQuery, session: AsyncSession):
             val = decrypt_text(data_enc)
         except Exception:
             val = "[Shifrlangan ma'lumot]"
-        lines.append(f"{idx}. <code>{val}</code>")
+        entry = f"{idx}. <code>{html.escape(str(val))}</code>"
+        if sum(len(x) + 1 for x in lines) + len(entry) > 3950:
+            lines.append("<i>... (qolgan qatorlar sig'madi)</i>")
+            break
+        lines.append(entry)
         
     builder = InlineKeyboardBuilder()
     builder.button(**btn_args("back", "Mahsulotga qaytish"), callback_data=f"adm_prod_view_{pid}")
@@ -233,6 +254,10 @@ async def view_available_stock(callback: CallbackQuery, session: AsyncSession):
 @router.callback_query(F.data.startswith("adm_clearstock_"))
 async def clear_stock_confirm(callback: CallbackQuery, session: AsyncSession):
     pid = int(callback.data.split("_")[2])
+    p = await session.get(Product, pid)
+    if not p:
+        await callback.answer("Mahsulot topilmadi!", show_alert=True)
+        return
     
     await session.execute(
         text("DELETE FROM stock_items WHERE product_id = :pid AND status = 'AVAILABLE'"),
@@ -246,12 +271,15 @@ async def clear_stock_confirm(callback: CallbackQuery, session: AsyncSession):
     await callback.answer("Ombordagi sotilmagan barcha tovarlar tozalandi!", show_alert=True)
     
     # Qayta ko'rsatish
-    p = await session.get(Product, pid)
     builder = InlineKeyboardBuilder()
-    builder.button(text="➕ Omborga tovar qo'shish", callback_data=f"adm_addstock_{pid}")
-    builder.button(text="↩️ Mahsulotga qaytish", callback_data=f"adm_prod_view_{pid}")
+    builder.button(**btn_args("cart", "Omborga tovar qo'shish"), callback_data=f"adm_addstock_{pid}")
+    builder.button(**btn_args("back", "Mahsulotga qaytish"), callback_data=f"adm_prod_view_{pid}")
     builder.adjust(1)
-    await callback.message.edit_text(f"✅ <b>{p.name}</b> ombori muvaffaqiyatli tozalandi (0 ta).", reply_markup=builder.as_markup(), parse_mode="HTML")
+    cleared_txt = f"✅ <b>{html.escape(p.name)}</b> ombori muvaffaqiyatli tozalandi (0 ta)."
+    try:
+        await callback.message.edit_text(cleared_txt, reply_markup=builder.as_markup(), parse_mode="HTML")
+    except Exception:
+        await callback.message.answer(cleared_txt, reply_markup=builder.as_markup(), parse_mode="HTML")
 
 
 @router.callback_query(F.data.startswith("adm_addstock_"))
@@ -279,26 +307,35 @@ async def add_stock_start(callback: CallbackQuery, state: FSMContext):
 
 @router.message(ManageStock.waiting_for_data)
 async def process_add_stock(message: Message, state: FSMContext, session: AsyncSession):
-    if message.text == "/cancel":
+    if message.text and message.text.strip() == "/cancel":
         await state.clear()
         await message.answer("Bekor qilindi.")
         return
 
     data = await state.get_data()
     pid = data.get("product_id")
+    if not pid or not await session.get(Product, pid):
+        await state.clear()
+        await message.answer("❌ Mahsulot topilmadi!")
+        return
     
     lines = []
     if message.document:
-        if not message.document.file_name.endswith(".txt"):
+        fname = (message.document.file_name or "").lower()
+        if not fname.endswith(".txt"):
             await message.answer("Faqat .txt fayl qabul qilinadi!")
             return
         file_id = message.document.file_id
         file = await message.bot.get_file(file_id)
         downloaded = await message.bot.download_file(file.file_path)
-        content = downloaded.read().decode('utf-8')
-        lines = [line.strip() for line in content.split('\n') if line.strip()]
+        raw_bytes = downloaded.read()
+        try:
+            content = raw_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            content = raw_bytes.decode("cp1251", errors="replace")
+        lines = [line.strip() for line in content.splitlines() if line.strip()]
     elif message.text:
-        lines = [line.strip() for line in message.text.split('\n') if line.strip()]
+        lines = [line.strip() for line in message.text.splitlines() if line.strip()]
     
     if not lines:
         await message.answer("Ma'lumot topilmadi!")
@@ -335,8 +372,8 @@ async def process_add_stock(message: Message, state: FSMContext, session: AsyncS
         
     if added > 0:
         await session.execute(
-            text("UPDATE products SET quantity = quantity + :added WHERE id = :pid"),
-            {"added": added, "pid": pid}
+            text("UPDATE products SET quantity = (SELECT COUNT(*) FROM stock_items WHERE product_id = :pid AND status = 'AVAILABLE') WHERE id = :pid"),
+            {"pid": pid}
         )
         await session.commit()
         
@@ -345,7 +382,7 @@ async def process_add_stock(message: Message, state: FSMContext, session: AsyncS
 
 
 @router.callback_query(F.data.startswith("adm_prod_del_"))
-async def delete_product(callback: CallbackQuery, session: AsyncSession):
+async def delete_product(callback: CallbackQuery, state: FSMContext, session: AsyncSession):
     pid = int(callback.data.split("_")[3])
     # Bog'langan buyurtmalar va ombordagi tovarlarni tozalash
     await session.execute(text("UPDATE orders SET product_id = NULL WHERE product_id = :id"), {"id": pid})
@@ -353,4 +390,4 @@ async def delete_product(callback: CallbackQuery, session: AsyncSession):
     await session.execute(text("DELETE FROM products WHERE id = :id"), {"id": pid})
     await session.commit()
     await callback.answer("Mahsulot muvaffaqiyatli o'chirildi!", show_alert=True)
-    await admin_prod_back(callback, session)
+    await admin_prod_back(callback, state, session)

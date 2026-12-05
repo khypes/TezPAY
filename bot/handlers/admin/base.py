@@ -1,5 +1,6 @@
+import html
 from aiogram import Router, F
-from aiogram.types import Message, CallbackQuery, ReplyKeyboardMarkup, KeyboardButton
+from aiogram.types import Message, CallbackQuery, ReplyKeyboardMarkup
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -41,7 +42,9 @@ def get_admin_keyboard(is_super: bool = True) -> ReplyKeyboardMarkup:
 
 @router.message(Command("admin"))
 @router.message(F.text.endswith("Admin panel"))
-async def admin_menu(event: Message | CallbackQuery):
+async def admin_menu(event: Message | CallbackQuery, state: FSMContext = None):
+    if state is not None:
+        await state.clear()
     from core.config import config
     user_id = event.from_user.id
     is_super = int(user_id) in config.super_admins
@@ -56,7 +59,8 @@ async def admin_menu(event: Message | CallbackQuery):
 
 
 @router.message(F.text.endswith("Bosh menyuga"))
-async def back_to_main(message: Message, _: Callable[[str], str]):
+async def back_to_main(message: Message, state: FSMContext, _: Callable[[str], str]):
+    await state.clear()
     from bot.handlers.registration import get_main_menu_keyboard
     await message.answer(
         "🏠 <b>Bosh menyuga qaytdingiz.</b>",
@@ -69,7 +73,8 @@ async def back_to_main(message: Message, _: Callable[[str], str]):
 # ───────────────────────────────────────────
 
 @router.message(F.text.endswith("Statistika"))
-async def show_statistics(message: Message, session: AsyncSession):
+async def show_statistics(message: Message, state: FSMContext, session: AsyncSession):
+    await state.clear()
     from datetime import datetime, timedelta, timezone
     from db.models.stock_item import StockItem, StockItemStatus
     now = datetime.now(timezone.utc)
@@ -142,7 +147,7 @@ async def show_statistics(message: Message, session: AsyncSession):
         .limit(1)
     )
     top_row = top_prod_res.first()
-    top_product = f"{top_row[0]} ({top_row[1]} ta)" if top_row else "—"
+    top_product = f"{html.escape(top_row[0])} ({top_row[1]} ta)" if top_row else "—"
 
     USD = 12700
     text = (
@@ -203,7 +208,8 @@ async def show_tx_history(callback: CallbackQuery, session: AsyncSession):
 # ───────────────────────────────────────────
 
 @router.message(F.text.endswith("Foydalanuvchilar"))
-async def show_users(message: Message, session: AsyncSession):
+async def show_users(message: Message, state: FSMContext, session: AsyncSession):
+    await state.clear()
     result = await session.execute(
         select(User).order_by(User.created_at.desc()).limit(10)
     )
@@ -218,10 +224,11 @@ async def show_users(message: Message, session: AsyncSession):
     lines = [
         f"👥 <b>Foydalanuvchilar</b> (jami: {total})\n<i>Oxirgi 10 ta:</i>\n"]
     for u in users:
-        uname = f"@{u.username}" if u.username else "—"
+        uname = f"@{html.escape(u.username)}" if u.username else "—"
+        fname = html.escape(u.first_name or "—")
         balance = float(u.balance or 0)
         lines.append(
-            f"• {u.first_name or '—'} {uname} — {balance:,.0f} so'm — <code>{u.telegram_id}</code>")
+            f"• {fname} {uname} — {balance:,.0f} so'm — <code>{u.telegram_id}</code>")
 
     from aiogram.utils.keyboard import InlineKeyboardBuilder
     builder = InlineKeyboardBuilder()
@@ -236,10 +243,9 @@ from bot.states.admin import AdminUserManage
 
 @router.callback_query(F.data == "adm_user_search")
 async def ask_user_search(callback: CallbackQuery, state: FSMContext):
-    from aiogram.fsm.context import FSMContext
     await callback.message.answer(
         "🔍 <b>Foydalanuvchi qidirish</b>\n\n"
-        "Telegram ID yoki username kiriting:\n"
+        "Telegram ID yoki username kiriting (bekor qilish: /cancel):\n"
         "<i>Masalan: <code>123456789</code> yoki <code>ali_dev</code></i>"
     )
     await state.set_state(AdminUserManage.waiting_for_user_id)
@@ -248,6 +254,11 @@ async def ask_user_search(callback: CallbackQuery, state: FSMContext):
 
 @router.message(AdminUserManage.waiting_for_user_id, F.text)
 async def search_user(message: Message, state: FSMContext, session: AsyncSession):
+    if message.text.strip() == "/cancel":
+        await state.clear()
+        await message.answer("❌ Qidiruv bekor qilindi.")
+        return
+
     query = message.text.strip().lstrip("@")
 
     # ID bo'yicha qidirish
@@ -265,7 +276,7 @@ async def search_user(message: Message, state: FSMContext, session: AsyncSession
 
     if not user:
         await message.answer(
-            f"❌ <b>Foydalanuvchi topilmadi:</b> <code>{query}</code>\n\n"
+            f"❌ <b>Foydalanuvchi topilmadi:</b> <code>{html.escape(query)}</code>\n\n"
             "Qayta qidirish uchun yana urinib ko'ring."
         )
         return
@@ -287,23 +298,24 @@ async def _show_user_detail(target, user: User, session: AsyncSession):
     balance = float(user.balance or 0)
     ref_balance = float(user.ref_balance or 0)
     joined = user.created_at.strftime("%d.%m.%Y %H:%M") if user.created_at else "—"
-    uname = f"@{user.username}" if user.username else "—"
+    uname = f"@{html.escape(user.username)}" if user.username else "—"
+    fname = html.escape(user.first_name or "—")
 
     text = (
         f"👤 <b>Foydalanuvchi ma'lumotlari</b>\n\n"
         f"<blockquote>"
         f"🆔 Telegram ID: <code>{user.telegram_id}</code>\n"
-        f"👤 Ism: {user.first_name or '—'}\n"
+        f"👤 Ism: {fname}\n"
         f"📱 Username: {uname}\n"
-        f"📞 Telefon: {user.phone_number or '—'}\n"
-        f"🌐 Til: {user.language or 'uz'}\n"
+        f"📞 Telefon: {html.escape(user.phone_number or '—')}\n"
+        f"🌐 Til: {html.escape(user.language or 'uz')}\n"
         f"📅 Ro'yxatdan: {joined}\n\n"
         f"💰 Balans: <b>{balance:,.0f} so'm</b>\n"
         f"🎁 Ref balans: <b>{ref_balance:,.0f} so'm</b>\n"
         f"💸 Jami sarflagan: <b>{total_spent:,.0f} so'm</b>\n"
         f"🛒 Xaridlar: <b>{orders_cnt} ta</b>\n"
-        f"🔗 Referal: <code>{user.referral_code or '—'}</code>\n"
-        f"📨 Taklif qilgan: {user.referred_by or '—'}"
+        f"🔗 Referal: <code>{html.escape(user.referral_code or '—')}</code>\n"
+        f"📨 Taklif qilgan: {html.escape(user.referred_by or '—')}"
         f"</blockquote>"
     )
 
@@ -337,11 +349,16 @@ async def ask_add_balance(callback: CallbackQuery, state: FSMContext):
 
 @router.message(AdminUserManage.waiting_for_balance_add, F.text)
 async def process_add_balance(message: Message, state: FSMContext, session: AsyncSession):
+    if message.text.strip() == "/cancel":
+        await state.clear()
+        await message.answer("❌ Bekor qilindi.")
+        return
+
     data = await state.get_data()
     uid = data.get("target_user_id")
     raw = message.text.strip().replace(" ", "").replace(",", "")
-    if not raw.isdigit():
-        await message.answer("❌ Faqat raqam kiriting!")
+    if not raw.isdigit() or int(raw) <= 0:
+        await message.answer("❌ Faqat musbat raqam kiriting (yoki /cancel)!")
         return
 
     amount = int(raw)
@@ -352,8 +369,10 @@ async def process_add_balance(message: Message, state: FSMContext, session: Asyn
         return
 
     from decimal import Decimal
-    user.balance = (user.balance or Decimal("0")) + Decimal(str(amount))
+    from services.wallet import credit, TransactionType
+    await credit(session, user.id, Decimal(str(amount)), TransactionType.ADMIN_ADJUST, ref_type="admin", ref_id=str(message.from_user.id))
     await session.commit()
+    await session.refresh(user)
     await state.clear()
 
     await message.answer(
@@ -368,7 +387,7 @@ async def ask_sub_balance(callback: CallbackQuery, state: FSMContext):
     await state.update_data(target_user_id=user_id)
     await callback.message.answer(
         "💸 <b>Qancha miqdor yechmoqchisiz?</b>\n\n"
-        "Raqamda kiriting (masalan: <code>50000</code>):"
+        "Raqamda kiriting (masalan: <code>50000</code>, bekor qilish: /cancel):"
     )
     await state.set_state(AdminUserManage.waiting_for_balance_sub)
     await callback.answer()
@@ -376,11 +395,16 @@ async def ask_sub_balance(callback: CallbackQuery, state: FSMContext):
 
 @router.message(AdminUserManage.waiting_for_balance_sub, F.text)
 async def process_sub_balance(message: Message, state: FSMContext, session: AsyncSession):
+    if message.text.strip() == "/cancel":
+        await state.clear()
+        await message.answer("❌ Bekor qilindi.")
+        return
+
     data = await state.get_data()
     uid = data.get("target_user_id")
     raw = message.text.strip().replace(" ", "").replace(",", "")
-    if not raw.isdigit():
-        await message.answer("❌ Faqat raqam kiriting!")
+    if not raw.isdigit() or int(raw) <= 0:
+        await message.answer("❌ Faqat musbat raqam kiriting (yoki /cancel)!")
         return
 
     amount = int(raw)
@@ -391,7 +415,20 @@ async def process_sub_balance(message: Message, state: FSMContext, session: Asyn
         return
 
     from decimal import Decimal
-    user.balance = max(Decimal("0"), (user.balance or Decimal("0")) - Decimal(str(amount)))
+    from db.models.balance_transaction import BalanceTransaction, TransactionType
+    old_bal = user.balance or Decimal("0")
+    new_bal = max(Decimal("0"), old_bal - Decimal(str(amount)))
+    actual_deducted = old_bal - new_bal
+    user.balance = new_bal
+    if actual_deducted > 0:
+        session.add(BalanceTransaction(
+            user_id=user.id,
+            amount=-actual_deducted,
+            balance_after=new_bal,
+            type=TransactionType.ADMIN_ADJUST,
+            ref_type="admin",
+            ref_id=str(message.from_user.id),
+        ))
     await session.commit()
     await state.clear()
 

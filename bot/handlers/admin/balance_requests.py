@@ -1,7 +1,9 @@
+import html
 from aiogram import Router, F, Bot
 from aiogram.types import Message, CallbackQuery
+from aiogram.fsm.context import FSMContext
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import selectinload
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
@@ -10,9 +12,8 @@ from core.logger import logger
 from db.models.order import BalanceRequest, BalanceRequestStatus
 from db.models.user import User
 from core.utils import format_money
-from core.emoji import btn_args, pe
+from core.emoji import btn_args
 from services.wallet import credit, TransactionType
-from sqlalchemy import text
 
 router = Router()
 router.message.filter(IsAdmin())
@@ -20,7 +21,8 @@ router.callback_query.filter(IsAdmin())
 
 
 @router.message(F.text.endswith("Balans so'rovlari"))
-async def list_balance_requests(message: Message, session: AsyncSession):
+async def list_balance_requests(message: Message, state: FSMContext, session: AsyncSession):
+    await state.clear()
     result = await session.execute(
         select(BalanceRequest)
         .options(selectinload(BalanceRequest.user))
@@ -40,7 +42,12 @@ async def list_balance_requests(message: Message, session: AsyncSession):
 async def _send_balance_request(target, req: BalanceRequest):
     """So'rovni ko'rsatish"""
     user = req.user
-    uname = f"@{user.username}" if user.username else f"ID: {user.telegram_id}"
+    if user:
+        uname = f"@{html.escape(user.username)}" if user.username else f"ID: {user.telegram_id}"
+        fname = html.escape(user.first_name or "—")
+    else:
+        uname = "—"
+        fname = "—"
 
     builder = InlineKeyboardBuilder()
     builder.button(**btn_args("confirm", "Tasdiqlash"), callback_data=f"bal_approve_{req.id}")
@@ -49,21 +56,32 @@ async def _send_balance_request(target, req: BalanceRequest):
 
     text = (
         f"💰 <b>Balans so'rovi #{req.id}</b>\n\n"
-        f"👤 Foydalanuvchi: {user.first_name or '—'} ({uname})\n"
+        f"👤 Foydalanuvchi: {fname} ({uname})\n"
         f"💵 So'ralgan miqdor: <b>{format_money(req.amount_uzs)}</b>\n"
         f"📅 Sana: {req.created_at.strftime('%d.%m.%Y %H:%M') if req.created_at else '—'}\n\n"
-        f"Chek rasmini ko'rish uchun yuqoridagi fotoqarang."
+        f"Chek rasmini ko'rish uchun yuqoridagi hujjat/rasmga qarang."
     )
 
     if isinstance(target, Message):
         if req.receipt_file_id:
-            await target.answer_photo(
-                photo=req.receipt_file_id,
-                caption=text,
-                reply_markup=builder.as_markup()
-            )
-        else:
-            await target.answer(text, reply_markup=builder.as_markup())
+            try:
+                await target.answer_photo(
+                    photo=req.receipt_file_id,
+                    caption=text,
+                    reply_markup=builder.as_markup()
+                )
+                return
+            except Exception:
+                try:
+                    await target.answer_document(
+                        document=req.receipt_file_id,
+                        caption=text,
+                        reply_markup=builder.as_markup()
+                    )
+                    return
+                except Exception:
+                    pass
+        await target.answer(text, reply_markup=builder.as_markup())
 
 
 @router.callback_query(F.data.startswith("bal_approve_"))
@@ -101,15 +119,19 @@ async def approve_balance(callback: CallbackQuery, session: AsyncSession, bot: B
     except Exception:
         logger.exception("Failed to notify user after balance approval")
 
-    uname = f"@{user.username}" if user.username else f"ID: {user.telegram_id}"
+    uname = f"@{html.escape(user.username)}" if (user and user.username) else (f"ID: {user.telegram_id}" if user else "—")
+    approved_text = (
+        f"✅ <b>Tasdiqlandi!</b>\n\n"
+        f"👤 {uname}\n"
+        f"💰 +{format_money(amount_uzs)} balansi to'ldirildi."
+    )
     try:
-        await callback.message.edit_caption(
-            caption=f"✅ <b>Tasdiqlandi!</b>\n\n"
-            f"👤 {uname}\n"
-            f"💰 +{format_money(amount_uzs)} balansi to'ldirildi."
-        )
+        await callback.message.edit_caption(caption=approved_text)
     except Exception:
-        logger.exception("Failed to update callback message after balance approval")
+        try:
+            await callback.message.edit_text(text=approved_text)
+        except Exception:
+            logger.exception("Failed to update callback message after balance approval")
     await callback.answer("✅ Tasdiqlandi!")
 
 

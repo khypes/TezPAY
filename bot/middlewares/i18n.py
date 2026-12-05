@@ -4,6 +4,7 @@ from typing import Callable, Dict, Any, Awaitable
 from aiogram import BaseMiddleware
 from aiogram.types import TelegramObject, User as TgUser
 from sqlalchemy import select
+from core.config import config
 from db.models.user import User
 
 
@@ -37,6 +38,18 @@ class I18nMiddleware(BaseMiddleware):
             db_user = result.scalar_one_or_none()
             if db_user:
                 lang = db_user.language
+                if db_user.is_blocked and tg_user.id not in config.all_admin_ids:
+                    if getattr(event, "callback_query", None):
+                        try:
+                            await event.callback_query.answer("🚫 Sizning hisobingiz bloklangan.", show_alert=True)
+                        except Exception:
+                            pass
+                    elif getattr(event, "message", None):
+                        try:
+                            await event.message.answer("🚫 <b>Sizning hisobingiz administrator tomonidan bloklangan.</b>")
+                        except Exception:
+                            pass
+                    return
 
         data["db_user"] = db_user
         data["lang"] = lang

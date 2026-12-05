@@ -149,7 +149,8 @@ def _build_category_menu():
 
 
 @router.message(F.text.endswith("Premium Emoji"))
-async def show_emoji_categories(message: Message, session: AsyncSession):
+async def show_emoji_categories(message: Message, state: FSMContext, session: AsyncSession):
+    await state.clear()
     from core.emoji import load_emojis
     await load_emojis(session)
     text, kb = _build_category_menu()
@@ -229,6 +230,11 @@ async def ask_emoji_id(callback: CallbackQuery, state: FSMContext):
 
 @router.message(EmojiStates.waiting_for_id, F.text)
 async def process_emoji_id(message: Message, state: FSMContext, session: AsyncSession):
+    if message.text and message.text.strip() == "/cancel":
+        await state.clear()
+        await message.answer("❌ Bekor qilindi.")
+        return
+
     raw = None
     # 1. To'g'ridan-to'g'ri custom emoji yuborilgan bo'lsa entity dan ID sini olamiz
     if message.entities:
@@ -286,7 +292,7 @@ async def delete_emoji(callback: CallbackQuery, session: AsyncSession, state: FS
 
 
 @router.callback_query(F.data == "emoji_clear_all")
-async def clear_all_emojis(callback: CallbackQuery, session: AsyncSession):
+async def clear_all_emojis(callback: CallbackQuery, state: FSMContext, session: AsyncSession):
     from sqlalchemy import delete as sa_delete
     from db.models.setting import Setting
     from core.emoji import _cache
@@ -294,17 +300,24 @@ async def clear_all_emojis(callback: CallbackQuery, session: AsyncSession):
     await session.execute(sa_delete(Setting).where(Setting.key.like("emoji_%")))
     await session.commit()
     _cache.clear()
+    await state.clear()
 
     await callback.answer("✅ Barcha premium emoji IDlari tozalandi.", show_alert=True)
     text, kb = _build_category_menu()
-    await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    try:
+        await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    except Exception:
+        pass
 
 
 @router.callback_query(F.data == "emoji_cats_back")
 async def back_to_categories(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     text, kb = _build_category_menu()
-    await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    try:
+        await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    except Exception:
+        pass
     await callback.answer()
 
 
@@ -312,7 +325,10 @@ async def back_to_categories(callback: CallbackQuery, state: FSMContext):
 async def emoji_back_to_admin(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     from bot.handlers.admin.base import get_admin_keyboard
-    await callback.message.delete()
+    try:
+        await callback.message.delete()
+    except Exception:
+        pass
     await callback.message.answer(
         "⚙ <b>Boshqaruv</b>\n\nKerakli bo'limni tanlang:",
         reply_markup=get_admin_keyboard()

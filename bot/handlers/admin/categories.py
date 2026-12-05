@@ -1,3 +1,4 @@
+import html
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
@@ -8,7 +9,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.filters.admin import IsAdmin
 from db.models.product import Category
-from core.emoji import btn_args, pe
+from core.emoji import btn_args
 
 router = Router()
 router.message.filter(IsAdmin())
@@ -19,7 +20,8 @@ class CategoryStates(StatesGroup):
     waiting_for_image = State()
 
 @router.message(F.text.endswith("Kategoriyalar"))
-async def list_categories(message: Message, session: AsyncSession):
+async def list_categories(message: Message, state: FSMContext, session: AsyncSession):
+    await state.clear()
     res = await session.execute(select(Category).order_by(Category.order_index))
     categories = res.scalars().all()
     
@@ -39,36 +41,38 @@ async def add_cat_start(callback: CallbackQuery, state: FSMContext):
 
 @router.message(CategoryStates.waiting_for_name)
 async def add_cat_name(message: Message, state: FSMContext, session: AsyncSession):
-    if message.text == "/cancel":
+    if not message.text:
+        await message.answer("Iltimos, kategoriya nomini matn ko'rinishida kiriting (yoki /cancel):")
+        return
+    if message.text.strip() == "/cancel":
         await state.clear()
         await message.answer("Bekor qilindi.")
         return
         
-    new_cat = Category(name=message.text, is_active=True)
+    new_cat = Category(name=message.text.strip(), is_active=True)
     session.add(new_cat)
     await session.commit()
     await session.refresh(new_cat)
     
     await state.update_data(cat_id=new_cat.id)
     await state.set_state(CategoryStates.waiting_for_image)
-    await message.answer(f"✅ Kategoriya yaratildi: {new_cat.name}\nEndi shu kategoriya uchun rasm (photo) yuboring. Yoki o'tkazib yuborish uchun /skip bosing.")
+    await message.answer(f"✅ Kategoriya yaratildi: {html.escape(new_cat.name)}\nEndi shu kategoriya uchun rasm (photo) yuboring. Yoki o'tkazib yuborish uchun /skip bosing.")
 
 @router.message(CategoryStates.waiting_for_image, F.photo | F.text)
 async def add_cat_image(message: Message, state: FSMContext, session: AsyncSession):
     data = await state.get_data()
     cat_id = data.get("cat_id")
     
-    cat = await session.get(Category, cat_id)
-    
-    if message.text == "/skip":
+    if message.text and message.text.strip() in ("/skip", "/cancel"):
         await state.clear()
         await message.answer("Rasm o'tkazib yuborildi.")
         return
         
     if message.photo:
-        file_id = message.photo[-1].file_id
-        cat.image_file_id = file_id
-        await session.commit()
+        cat = await session.get(Category, cat_id)
+        if cat:
+            cat.image_file_id = message.photo[-1].file_id
+            await session.commit()
         await state.clear()
         await message.answer("✅ Rasm saqlandi!")
     else:
@@ -83,7 +87,7 @@ async def view_category(callback: CallbackQuery, session: AsyncSession):
         await callback.answer("Topilmadi", show_alert=True)
         return
         
-    txt = f"📂 <b>{cat.name}</b>\nFaol: {'Ha' if cat.is_active else 'Yoq'}\n"
+    txt = f"📂 <b>{html.escape(cat.name)}</b>\nFaol: {'Ha' if cat.is_active else 'Yoq'}\n"
     
     builder = InlineKeyboardBuilder()
     builder.button(**btn_args("cancel", "O'chirish"), callback_data=f"adm_cat_del_{cat_id}")
@@ -92,10 +96,12 @@ async def view_category(callback: CallbackQuery, session: AsyncSession):
     try:
         await callback.message.edit_text(txt, reply_markup=builder.as_markup())
     except Exception:
-        pass
+        await callback.message.answer(txt, reply_markup=builder.as_markup())
+    await callback.answer()
 
 @router.callback_query(F.data == "adm_cat_back")
-async def back_to_cats(callback: CallbackQuery, session: AsyncSession):
+async def back_to_cats(callback: CallbackQuery, state: FSMContext, session: AsyncSession):
+    await state.clear()
     res = await session.execute(select(Category).order_by(Category.order_index))
     categories = res.scalars().all()
     builder = InlineKeyboardBuilder()

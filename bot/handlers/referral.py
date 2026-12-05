@@ -1,19 +1,20 @@
+import html
+import urllib.parse
+from decimal import Decimal
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func
+from sqlalchemy import select, func, text
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from db.models.user import User
 from core.config import config
 from core.emoji import pe, btn_args
-
-router = Router()
-
-
 from core.utils import format_money
 from services.wallet import credit, TransactionType
 from db.models.setting import Setting, SettingKeys
+
+router = Router()
 
 DEFAULT_MIN_WITHDRAWAL = 10000
 
@@ -37,44 +38,52 @@ async def withdraw_referral_bonus(callback: CallbackQuery, session: AsyncSession
         return
     
     min_wd = await _get_min_withdrawal(session)
-    ref_bal = float(db_user.ref_balance or 0)
-    if ref_bal < min_wd:
-        await callback.answer(f"❌ Minimal yechib olish summasi {format_money(min_wd)}!\nSizda: {format_money(ref_bal)}", show_alert=True)
-        return
-        
-    # Atomik ravishda o'tkazish
-    from sqlalchemy import text
+
+    # Atomik tarzda qatorni bloklab, eski ref_balance qiymatini olamiz
     res = await session.execute(
-        text("UPDATE users SET ref_balance = 0 WHERE id = :uid AND ref_balance >= :min_amt RETURNING ref_balance"),
-        {"uid": db_user.id, "min_amt": min_wd}
+        text("SELECT ref_balance FROM users WHERE id = :uid FOR UPDATE"),
+        {"uid": db_user.id}
     )
     row = res.fetchone()
-    if not row:
-        await callback.answer("❌ Xatolik! Balans yetarli emas.", show_alert=True)
+    withdrawn = Decimal(str(row[0])) if row and row[0] is not None else Decimal("0")
+
+    if withdrawn <= 0 or float(withdrawn) < min_wd:
+        await session.rollback()
+        await callback.answer(
+            f"❌ Minimal yechib olish summasi {format_money(min_wd)}!\nSizda: {format_money(withdrawn)}",
+            show_alert=True
+        )
         return
-        
-    withdrawn = row[0]
-    
+
+    await session.execute(
+        text("UPDATE users SET ref_balance = 0 WHERE id = :uid"),
+        {"uid": db_user.id}
+    )
+
     # Asosiy balansga qo'shish
-    from decimal import Decimal
-    await credit(session, db_user.id, Decimal(str(withdrawn)), TransactionType.REFERRAL_BONUS, ref_type="withdrawal", ref_id=str(db_user.id))
+    await credit(session, db_user.id, withdrawn, TransactionType.REFERRAL_BONUS, ref_type="withdrawal", ref_id=str(db_user.id))
     await session.commit()
     
     await callback.answer(f"✅ {format_money(withdrawn)} asosiy balansingizga o'tkazildi!", show_alert=True)
     
     # Sahifani yangilash
     await session.refresh(db_user)
-    await show_referral(callback.message, session, db_user)
+    await show_referral(callback, session, db_user)
 
-import urllib.parse
 
-async def show_referral(message: Message, session: AsyncSession, db_user: User):
+async def show_referral(message: Message | CallbackQuery, session: AsyncSession, db_user: User):
     if not db_user:
-        await message.answer("❌ Avval ro'yxatdan o'ting: /start")
+        if isinstance(message, CallbackQuery):
+            await message.answer("❌ Avval ro'yxatdan o'ting: /start", show_alert=True)
+        else:
+            await message.answer("❌ Avval ro'yxatdan o'ting: /start")
         return
 
     if not db_user.referral_code:
-        await message.answer("❌ Referal kodingiz mavjud emas. /start bosing.")
+        if isinstance(message, CallbackQuery):
+            await message.answer("❌ Referal kodingiz mavjud emas. /start bosing.", show_alert=True)
+        else:
+            await message.answer("❌ Referal kodingiz mavjud emas. /start bosing.")
         return
 
     # Referallar soni
@@ -132,7 +141,7 @@ async def ref_back_main(callback: CallbackQuery):
     from bot.handlers.registration import get_main_menu_keyboard
     from core.config import config
     is_admin = callback.from_user.id in config.all_admin_ids
-    first_name = callback.from_user.first_name or "Foydalanuvchi"
+    first_name = html.escape(callback.from_user.first_name or "Foydalanuvchi")
     text = (
         f"{pe('welcome')} <b>Assalomu alaykum, {first_name}!</b>\n\n"
         f"<blockquote>"

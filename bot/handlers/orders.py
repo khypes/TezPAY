@@ -6,18 +6,21 @@ from typing import Callable
 
 from db.models.order import Order
 from db.models.account import Account
+from db.models.user import User
 
 router = Router()
 
 
 @router.message(F.text.in_(["📦 My Orders", "📦 Buyurtmalarim", "📦 Мои заказы"]))
-async def show_orders(message: Message, session: AsyncSession, _: Callable[[str], str]):
-    user_id = message.from_user.id
+async def show_orders(message: Message, session: AsyncSession, db_user: User, _: Callable[[str], str]):
+    if not db_user:
+        await message.answer(_("msg_orders_empty"))
+        return
 
     result = await session.execute(
         select(Order, Account)
         .join(Account, Order.account_id == Account.id)
-        .where(Order.user_id == user_id)
+        .where(Order.user_id == db_user.id)
         .order_by(Order.created_at.desc())
     )
 

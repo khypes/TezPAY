@@ -1,3 +1,4 @@
+import html
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
@@ -36,7 +37,14 @@ async def _send_balance_menu(target, text: str, keyboard):
 # BALANS TO'LDIRISH — Asosiy
 # ───────────────────────────────────────────
 
-async def show_balance_menu(message: Message, db_user: User):
+async def show_balance_menu(message: Message | CallbackQuery, db_user: User):
+    if not db_user:
+        if isinstance(message, CallbackQuery):
+            await message.answer("❌ Avval ro'yxatdan o'ting: /start", show_alert=True)
+        else:
+            await message.answer("❌ Avval ro'yxatdan o'ting: /start")
+        return
+
     builder = InlineKeyboardBuilder()
     builder.button(**btn_args("card", "Karta orqali (Chek yuborish)"),
                    callback_data="balance_card_receipt")
@@ -134,6 +142,11 @@ async def process_balance_amount(message: Message, state: FSMContext, session: A
 
 @router.message(BalanceFill.waiting_for_receipt, F.photo | F.document)
 async def process_balance_receipt(message: Message, state: FSMContext, session: AsyncSession, db_user: User):
+    if not db_user:
+        await state.clear()
+        await message.answer("❌ Avval ro'yxatdan o'ting: /start")
+        return
+
     data = await state.get_data()
     amount = data.get("amount", 0)
 
@@ -189,6 +202,13 @@ async def process_balance_receipt(message: Message, state: FSMContext, session: 
                         caption=admin_text,
                         reply_markup=admin_builder.as_markup()
                     )
+                elif file_id and message.document:
+                    await bot.send_document(
+                        admin_id,
+                        document=file_id,
+                        caption=admin_text,
+                        reply_markup=admin_builder.as_markup()
+                    )
                 else:
                     await bot.send_message(admin_id, admin_text, reply_markup=admin_builder.as_markup())
             except Exception:
@@ -203,7 +223,7 @@ async def balance_back(callback: CallbackQuery, state: FSMContext):
     from bot.handlers.registration import get_main_menu_keyboard
     from core.config import config
     is_admin = callback.from_user.id in config.all_admin_ids
-    first_name = callback.from_user.first_name or "Foydalanuvchi"
+    first_name = html.escape(callback.from_user.first_name or "Foydalanuvchi")
 
     text = (
         f"{pe('welcome')} <b>Assalomu alaykum, {first_name}!</b>\n\n"

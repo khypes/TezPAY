@@ -1,3 +1,4 @@
+import html
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -40,7 +41,7 @@ async def menu_back(callback: CallbackQuery):
     from bot.handlers.registration import get_main_menu_keyboard
     from core.config import config
     is_admin = callback.from_user.id in config.all_admin_ids
-    first_name = callback.from_user.first_name or "Foydalanuvchi"
+    first_name = html.escape(callback.from_user.first_name or "Foydalanuvchi")
 
     text = (
         f"{pe('welcome')} <b>Assalomu alaykum, {first_name}!</b>\n\n"

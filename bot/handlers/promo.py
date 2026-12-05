@@ -77,6 +77,11 @@ async def cancel_promo(callback: CallbackQuery, state: FSMContext):
 
 @router.message(PromoState.waiting_for_code, F.text)
 async def process_promo_input(message: Message, state: FSMContext, session: AsyncSession, db_user: User):
+    if message.text.strip() == "/cancel":
+        await state.clear()
+        await message.answer("❌ Bekor qilindi.")
+        return
+
     if not db_user:
         await message.answer("❌ Avval ro'yxatdan o'ting: /start")
         await state.clear()

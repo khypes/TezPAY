@@ -1,7 +1,7 @@
+import html
 import secrets
-import os
 from aiogram import Router, F
-from aiogram.types import Message, CallbackQuery, ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove, FSInputFile
+from aiogram.types import Message, CallbackQuery, ReplyKeyboardMarkup, ReplyKeyboardRemove
 from aiogram.filters import CommandStart
 from aiogram.fsm.context import FSMContext
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,11 +11,9 @@ from bot.states.registration import Registration
 from db.models.user import User
 from typing import Callable
 from core.config import config
-from core.emoji import pe, peb, btn_args, reply_btn, format_emojis
+from core.emoji import pe, btn_args, reply_btn
 
 router = Router()
-
-MAIN_MENU_BANNER = "bot/images/menu.png"
 
 
 def get_main_menu_keyboard(_: Callable[[str], str] = None, is_admin: bool = False):
@@ -40,6 +38,7 @@ def _generate_referral_code(telegram_id: int) -> str:
 
 @router.message(CommandStart())
 async def start_handler(message: Message, state: FSMContext, session: AsyncSession, db_user: User, _: Callable[[str], str]):
+    await state.clear()
     is_admin = message.from_user.id in config.all_admin_ids
 
     if db_user:
@@ -50,7 +49,7 @@ async def start_handler(message: Message, state: FSMContext, session: AsyncSessi
             session.add(db_user)
             await session.commit()
 
-        first_name = db_user.first_name or "Foydalanuvchi"
+        first_name = html.escape(db_user.first_name or "Foydalanuvchi")
         text = (
             f"{pe('welcome')} <b>Assalomu alaykum, {first_name}!</b>\n\n"
             f"<blockquote>"
@@ -104,13 +103,26 @@ async def language_selected(callback: CallbackQuery, state: FSMContext):
         one_time_keyboard=True
     )
 
-    await callback.message.delete()
+    try:
+        await callback.message.delete()
+    except Exception:
+        pass
     await callback.message.answer(text, reply_markup=phone_kb)
     await state.set_state(Registration.phone_number)
+    await callback.answer()
 
 
 @router.message(Registration.phone_number, F.contact)
 async def phone_received(message: Message, state: FSMContext, session: AsyncSession):
+    from sqlalchemy import select
+    existing_res = await session.execute(
+        select(User).where(User.telegram_id == message.from_user.id)
+    )
+    if existing_res.scalar_one_or_none():
+        await state.clear()
+        await message.answer("✅ Siz allaqachon ro'yxatdan o'tgansiz! /start bosing.", reply_markup=ReplyKeyboardRemove())
+        return
+
     data = await state.get_data()
     lang = data.get("selected_lang", "uz")
     ref_code = data.get("ref_code")
@@ -118,7 +130,6 @@ async def phone_received(message: Message, state: FSMContext, session: AsyncSess
     # Referal kodi tekshirish — kim taklif qilganini topamiz
     referred_by = None
     if ref_code:
-        from sqlalchemy import select
         ref_result = await session.execute(
             select(User).where(User.referral_code == ref_code)
         )
@@ -157,44 +168,63 @@ async def phone_received(message: Message, state: FSMContext, session: AsyncSess
 async def menu_shop(callback: CallbackQuery, session: AsyncSession, db_user: User, _: Callable[[str], str]):
     from bot.handlers.shop import show_shop
     await show_shop(callback, session, db_user, _)
-    await callback.answer()
+    try:
+        await callback.answer()
+    except Exception:
+        pass
 
 
 @router.callback_query(F.data == "menu_profile")
 async def menu_profile(callback: CallbackQuery, session: AsyncSession, db_user: User, _: Callable[[str], str]):
     from bot.handlers.profile import show_profile
     await show_profile(callback, session, db_user)
-    await callback.answer()
+    try:
+        await callback.answer()
+    except Exception:
+        pass
 
 
 @router.callback_query(F.data == "menu_balance")
 async def menu_balance(callback: CallbackQuery, db_user: User):
     from bot.handlers.balance import show_balance_menu
     await show_balance_menu(callback, db_user)
-    await callback.answer()
+    try:
+        await callback.answer()
+    except Exception:
+        pass
 
 
 @router.callback_query(F.data == "menu_useful")
 async def menu_useful(callback: CallbackQuery):
     from bot.handlers.useful import show_useful
     await show_useful(callback)
-    await callback.answer()
+    try:
+        await callback.answer()
+    except Exception:
+        pass
 
 
 @router.callback_query(F.data == "menu_referral")
 async def menu_referral(callback: CallbackQuery, session: AsyncSession, db_user: User):
     from bot.handlers.referral import show_referral
     await show_referral(callback, session, db_user)
-    await callback.answer()
+    try:
+        await callback.answer()
+    except Exception:
+        pass
 
 
 @router.callback_query(F.data == "menu_support")
 async def menu_support(callback: CallbackQuery):
-    await callback.answer(url="https://t.me/ENTELLI_SUPPORT")
+    await callback.message.answer("🧑‍💻 <b>Qo'llab-quvvatlash:</b> https://t.me/ENTELLI_SUPPORT")
+    await callback.answer()
 
 
 @router.callback_query(F.data == "menu_admin")
 async def menu_admin(callback: CallbackQuery):
+    if callback.from_user.id not in config.all_admin_ids:
+        await callback.answer("⛔ Ruxsat yo'q!", show_alert=True)
+        return
     from bot.handlers.admin.base import admin_menu
     await admin_menu(callback)
     await callback.answer()

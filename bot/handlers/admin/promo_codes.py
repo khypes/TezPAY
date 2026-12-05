@@ -78,12 +78,14 @@ async def _show_promo_list(target, session: AsyncSession, edit: bool = False):
 
 
 @router.message(F.text.endswith("Promo-kodlar"))
-async def admin_promo_list(message: Message, session: AsyncSession):
+async def admin_promo_list(message: Message, state: FSMContext, session: AsyncSession):
+    await state.clear()
     await _show_promo_list(message, session)
 
 
 @router.callback_query(F.data == "adm_promo_list")
-async def admin_promo_list_cb(callback: CallbackQuery, session: AsyncSession):
+async def admin_promo_list_cb(callback: CallbackQuery, state: FSMContext, session: AsyncSession):
+    await state.clear()
     await _show_promo_list(callback, session, edit=True)
 
 
@@ -144,12 +146,12 @@ async def toggle_promo(callback: CallbackQuery, session: AsyncSession):
     promo.is_active = not promo.is_active
     await session.commit()
     status = "faollashtirildi ✅" if promo.is_active else "faolsizlashtirildi 🔴"
-    await callback.answer(f"<code>{promo.code}</code> {status}", show_alert=True)
+    await callback.answer(f"{promo.code} {status}", show_alert=True)
     await view_promo(callback, session)
 
 
 @router.callback_query(F.data.startswith("adm_promo_delete_"))
-async def delete_promo(callback: CallbackQuery, session: AsyncSession):
+async def delete_promo(callback: CallbackQuery, state: FSMContext, session: AsyncSession):
     promo_id = int(callback.data.removeprefix("adm_promo_delete_"))
     promo = await session.get(PromoCode, promo_id)
     if not promo:
@@ -158,7 +160,8 @@ async def delete_promo(callback: CallbackQuery, session: AsyncSession):
     code = promo.code
     await session.delete(promo)
     await session.commit()
-    await callback.answer(f"✅ <code>{code}</code> o'chirildi.", show_alert=True)
+    await callback.answer(f"✅ {code} o'chirildi.", show_alert=True)
+    await state.clear()
     await _show_promo_list(callback, session, edit=True)
 
 
@@ -183,13 +186,23 @@ async def start_create_promo(callback: CallbackQuery, state: FSMContext):
 
 
 @router.message(PromoAdminStates.waiting_for_code, F.text)
-async def promo_step_code(message: Message, state: FSMContext):
+async def promo_step_code(message: Message, state: FSMContext, session: AsyncSession):
+    if message.text.strip() == "/cancel":
+        await state.clear()
+        await message.answer("❌ Bekor qilindi.")
+        return
+
     code = message.text.strip().upper().replace(" ", "")
     if not code.replace("_", "").isalnum() or len(code) < 3 or len(code) > 30:
         await message.answer(
             "❌ Noto'g'ri format! Faqat lotin harflari va raqamlar, 3–30 ta belgi.\n"
             "Qayta kiriting:"
         )
+        return
+
+    dup_res = await session.execute(select(PromoCode).where(PromoCode.code == code))
+    if dup_res.scalar_one_or_none():
+        await message.answer(f"❌ <code>{code}</code> kodi allaqachon mavjud! Boshqa kod kiriting:")
         return
 
     await state.update_data(code=code)
@@ -207,6 +220,10 @@ async def promo_step_code(message: Message, state: FSMContext):
 
 @router.message(PromoAdminStates.waiting_for_amount, F.text)
 async def promo_step_amount(message: Message, state: FSMContext):
+    if message.text.strip() == "/cancel":
+        await state.clear()
+        await message.answer("❌ Bekor qilindi.")
+        return
     raw = message.text.strip().replace(",", "").replace(" ", "")
     if not raw.isdigit() or int(raw) <= 0:
         await message.answer("❌ Faqat musbat raqam kiriting. Qayta:")
@@ -239,6 +256,10 @@ async def promo_unlimited(callback: CallbackQuery, state: FSMContext):
 
 @router.message(PromoAdminStates.waiting_for_max_uses, F.text)
 async def promo_step_max_uses(message: Message, state: FSMContext):
+    if message.text.strip() == "/cancel":
+        await state.clear()
+        await message.answer("❌ Bekor qilindi.")
+        return
     raw = message.text.strip()
     if not raw.isdigit() or int(raw) <= 0:
         await message.answer("❌ Faqat musbat butun son kiriting. Qayta:")
@@ -265,7 +286,10 @@ async def _ask_expires(target):
     if isinstance(target, Message):
         await target.answer(text, reply_markup=builder.as_markup())
     else:
-        await target.edit_text(text, reply_markup=builder.as_markup())
+        try:
+            await target.edit_text(text, reply_markup=builder.as_markup())
+        except Exception:
+            await target.answer(text, reply_markup=builder.as_markup())
 
 
 async def _finish_promo_creation(target, state: FSMContext, session: AsyncSession, expires_at=None):
@@ -284,6 +308,7 @@ async def _finish_promo_creation(target, state: FSMContext, session: AsyncSessio
             await target.answer(msg)
         else:
             await target.message.answer(msg)
+            await target.answer()
         return
 
     promo = PromoCode(
@@ -334,6 +359,10 @@ async def promo_preset_expire(callback: CallbackQuery, state: FSMContext, sessio
 
 @router.message(PromoAdminStates.waiting_for_expires, F.text)
 async def promo_custom_expire(message: Message, state: FSMContext, session: AsyncSession):
+    if message.text.strip() == "/cancel":
+        await state.clear()
+        await message.answer("❌ Bekor qilindi.")
+        return
     raw = message.text.strip()
     if not raw.isdigit() or int(raw) <= 0:
         await message.answer("❌ Faqat musbat butun son kiriting (kun soni). Qayta:")

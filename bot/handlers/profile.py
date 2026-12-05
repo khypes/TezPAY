@@ -1,11 +1,10 @@
+import html
 from aiogram import Router, F
-from aiogram.types import Message, CallbackQuery, FSInputFile
+from aiogram.types import Message, CallbackQuery
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from datetime import datetime, timedelta, timezone
-from typing import Callable
 from aiogram.utils.keyboard import InlineKeyboardBuilder
-import os
 
 from db.models.user import User
 from db.models.order import Order, OrderStatus
@@ -13,7 +12,18 @@ from core.emoji import pe, btn_args
 
 router = Router()
 
-PROFILE_BANNER = "bot/images/profile.png"
+
+async def _safe_edit_or_answer(callback: CallbackQuery, text: str, reply_markup=None):
+    """Matnli xabarni xavfsiz tahrirlash (yoki yangi yuborish)."""
+    try:
+        await callback.message.edit_text(text=text, reply_markup=reply_markup)
+    except Exception as e:
+        if "message is not modified" in str(e).lower():
+            return
+        try:
+            await callback.message.edit_caption(caption=text, reply_markup=reply_markup)
+        except Exception:
+            await callback.message.answer(text, reply_markup=reply_markup)
 
 
 async def _build_profile_text(db_user: User, session: AsyncSession) -> str:
@@ -47,7 +57,7 @@ async def _build_profile_text(db_user: User, session: AsyncSession) -> str:
 
     balance = float(db_user.balance or 0)
     total_spent = float(db_user.total_spent or 0)
-    username = f"@{db_user.username}" if db_user.username else "—"
+    username = f"@{html.escape(db_user.username)}" if db_user.username else "—"
     joined = db_user.created_at.strftime(
         "%b %d, %Y") if db_user.created_at else "—"
 
@@ -117,6 +127,10 @@ async def show_profile(target, session: AsyncSession, db_user: User):
 
 @router.callback_query(F.data == "profile_orders")
 async def show_orders_history(callback: CallbackQuery, session: AsyncSession, db_user: User):
+    if not db_user:
+        await callback.answer("❌ Avval ro'yxatdan o'ting: /start", show_alert=True)
+        return
+
     from sqlalchemy import text
     from core.security import decrypt_text
     from core.utils import format_money
@@ -172,7 +186,7 @@ async def show_orders_history(callback: CallbackQuery, session: AsyncSession, db
 
         for idx, o in enumerate(orders, 1):
             date_str = o.created_at.strftime("%d.%m.%Y %H:%M") if o.created_at else "—"
-            p_name = prod_map.get(o.product_id, "Mahsulot")
+            p_name = html.escape(prod_map.get(o.product_id, "Mahsulot"))
             price_str = format_money(o.price)
 
             # Mahsulot ma'lumotini shakllantirish
@@ -181,13 +195,16 @@ async def show_orders_history(callback: CallbackQuery, session: AsyncSession, db
             # Agar ma'lumot login:parol formatida bo'lsa
             if ":" in raw_data and not raw_data.startswith("http"):
                 parts = raw_data.split(":", 1)
-                login_part = parts[0].strip()
-                pass_part = parts[1].strip()
+                login_part = html.escape(parts[0].strip())
+                pass_part = html.escape(parts[1].strip())
                 data_display = f"• {pe('profile')} Login / Pochta: <code>{login_part}</code>\n• {pe('lock')} Parol: <code>{pass_part}</code>"
             elif raw_data:
-                data_display = f"• {pe('star')} Ma'lumot: <code>{raw_data}</code>"
-            else:
+                data_display = f"• {pe('star')} Ma'lumot: <code>{html.escape(raw_data)}</code>"
+            elif o.status == OrderStatus.COMPLETED:
                 data_display = f"• {pe('success')} Holat: <i>Yetkazib berilgan</i>"
+            else:
+                st_val = o.status.value if o.status else "—"
+                data_display = f"• {pe('warning')} Holat: <i>{html.escape(st_val)}</i>"
 
             order_block = (
                 f"<b>{idx}. #{o.order_number} | {p_name}</b>\n"
@@ -196,6 +213,9 @@ async def show_orders_history(callback: CallbackQuery, session: AsyncSession, db
                 f"{data_display}"
                 f"</blockquote>"
             )
+            if sum(len(x) for x in lines) + len(order_block) + 4 > 3950:
+                lines.append("<i>... (qolgan buyurtmalar sig'madi)</i>")
+                break
             lines.append(order_block)
 
         text_content = "\n\n".join(lines)
@@ -204,10 +224,7 @@ async def show_orders_history(callback: CallbackQuery, session: AsyncSession, db
     builder.button(**btn_args("back", "Orqaga"), callback_data="profile_back_detail")
     builder.adjust(1)
 
-    try:
-        await callback.message.edit_caption(caption=text_content, reply_markup=builder.as_markup())
-    except Exception:
-        await callback.message.edit_text(text=text_content, reply_markup=builder.as_markup())
+    await _safe_edit_or_answer(callback, text_content, builder.as_markup())
     await callback.answer()
 
 @router.callback_query(F.data.startswith("order_view_"))
@@ -257,12 +274,12 @@ async def view_order_details(callback: CallbackQuery, session: AsyncSession, db_
     text_msg = (
         f"{pe('history')} <b>Buyurtma #{order.order_number}</b>\n\n"
         f"<blockquote>"
-        f"{pe('product')} Mahsulot: <b>{prod_name}</b>\n"
+        f"{pe('product')} Mahsulot: <b>{html.escape(prod_name)}</b>\n"
         f"{pe('money')} Narxi: <b>{format_money(order.price)}</b>\n"
         f"📊 Holati: <b>{st_title}</b>\n"
         f"{pe('time')} Sana: <b>{order_date}</b>\n\n"
         f"{pe('lock')} <b>Hisob ma'lumotlari:</b>\n"
-        f"<code>{item_data}</code>"
+        f"<code>{html.escape(item_data)}</code>"
         f"</blockquote>"
     )
     
@@ -270,10 +287,7 @@ async def view_order_details(callback: CallbackQuery, session: AsyncSession, db_
     builder.button(**btn_args("back", "Orqaga"), callback_data="profile_orders")
     builder.adjust(1)
     
-    try:
-        await callback.message.edit_caption(caption=text_msg, reply_markup=builder.as_markup())
-    except Exception:
-        await callback.message.edit_text(text=text_msg, reply_markup=builder.as_markup())
+    await _safe_edit_or_answer(callback, text_msg, builder.as_markup())
     await callback.answer()
 
 
@@ -289,10 +303,7 @@ async def show_discounts(callback: CallbackQuery):
     builder.button(**btn_args("back", "Orqaga"), callback_data="profile_back_detail")
     builder.adjust(1)
 
-    try:
-        await callback.message.edit_caption(caption=text, reply_markup=builder.as_markup())
-    except Exception:
-        await callback.message.edit_text(text=text, reply_markup=builder.as_markup())
+    await _safe_edit_or_answer(callback, text, builder.as_markup())
     await callback.answer()
 
 
@@ -305,21 +316,25 @@ async def ask_language_change(callback: CallbackQuery):
     builder.button(**btn_args("back", "Orqaga"),       callback_data="profile_back_detail")
     builder.adjust(1)
 
-    try:
-        await callback.message.edit_caption(
-            caption="🌐 <b>Tilni tanlang / Выберите язык / Choose language:</b>",
-            reply_markup=builder.as_markup()
-        )
-    except Exception:
-        await callback.message.edit_text(
-            text="🌐 <b>Tilni tanlang / Выберите язык / Choose language:</b>",
-            reply_markup=builder.as_markup()
-        )
+    await _safe_edit_or_answer(
+        callback,
+        "🌐 <b>Tilni tanlang / Выберите язык / Choose language:</b>",
+        builder.as_markup(),
+    )
+    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("setlang_"))
 async def set_language(callback: CallbackQuery, session: AsyncSession, db_user: User):
+    if not db_user:
+        await callback.answer("❌ Avval ro'yxatdan o'ting: /start", show_alert=True)
+        return
+
     lang = callback.data.split("_")[1]
+    if lang not in ("uz", "ru", "en"):
+        await callback.answer("❌ Noto'g'ri til!", show_alert=True)
+        return
+
     db_user.language = lang
     await session.commit()
 
@@ -333,20 +348,18 @@ async def set_language(callback: CallbackQuery, session: AsyncSession, db_user: 
                    callback_data="profile_back_detail")
     builder.adjust(1)
 
-    try:
-        await callback.message.edit_caption(caption=confirms[lang], reply_markup=builder.as_markup())
-    except Exception:
-        await callback.message.edit_text(text=confirms[lang], reply_markup=builder.as_markup())
+    await _safe_edit_or_answer(callback, confirms[lang], builder.as_markup())
+    await callback.answer()
 
 
 @router.callback_query(F.data == "profile_back_detail")
 async def profile_back_to_detail(callback: CallbackQuery, session: AsyncSession, db_user: User):
+    if not db_user:
+        await callback.answer("❌ Avval ro'yxatdan o'ting: /start", show_alert=True)
+        return
     text = await _build_profile_text(db_user, session)
     keyboard = _get_profile_keyboard()
-    try:
-        await callback.message.edit_caption(caption=text, reply_markup=keyboard)
-    except Exception:
-        await callback.message.edit_text(text=text, reply_markup=keyboard)
+    await _safe_edit_or_answer(callback, text, keyboard)
     await callback.answer()
 
 
@@ -355,7 +368,7 @@ async def profile_back_main(callback: CallbackQuery):
     from bot.handlers.registration import get_main_menu_keyboard
     from core.config import config
     is_admin = callback.from_user.id in config.all_admin_ids
-    first_name = callback.from_user.first_name or "Foydalanuvchi"
+    first_name = html.escape(callback.from_user.first_name or "Foydalanuvchi")
 
     text = (
         f"{pe('welcome')} <b>Assalomu alaykum, {first_name}!</b>\n\n"
